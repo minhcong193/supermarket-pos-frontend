@@ -840,12 +840,12 @@ export default function PosPage() {
           <b>{formatMoney(totalPayable)}</b>
         </div>
 
-        <div className="seg" style={{ flexWrap: 'wrap' }}>
+        <div className="seg" style={{ width: '100%' }}>
           {PAYMENT_METHODS.map((m) => (
             <button
               key={m.value}
               type="button"
-              style={{ height: 36 }}
+              style={{ height: 36, flex: 1 }}
               aria-pressed={payMethod === m.value}
               onClick={() => {
                 setPayMethod(m.value);

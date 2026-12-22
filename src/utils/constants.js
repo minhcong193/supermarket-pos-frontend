@@ -19,13 +19,14 @@ export const ROUNDING_UNITS = [0, 100, 500, 1000];
 export const PAYMENT_METHODS = [
   { value: 'CASH', label: 'Tiền mặt' },
   { value: 'BANK_TRANSFER', label: 'Chuyển khoản / VietQR' },
-  { value: 'CARD', label: 'Thẻ' },
-  { value: 'EWALLET', label: 'Ví điện tử' },
 ];
 
-export const PAYMENT_METHOD_LABEL = Object.fromEntries(
-  PAYMENT_METHODS.map((m) => [m.value, m.label])
-);
+export const PAYMENT_METHOD_LABEL = {
+  CASH: 'Tiền mặt',
+  BANK_TRANSFER: 'Chuyển khoản / VietQR',
+  CARD: 'Thẻ',
+  EWALLET: 'Ví điện tử',
+};
 
 export const ORDER_STATUS_META = {
   COMPLETED: { label: 'Hoàn thành', badge: 'b-good' },
