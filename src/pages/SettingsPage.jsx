@@ -8,25 +8,99 @@ import {
 } from '../utils/constants';
 import { Plus, Printer, Check, X, Building2, Trash2, Shield, Search } from 'lucide-react';
 
-function extractPermKeys(raw) {
+function extractPermKeys(raw, functionsList = [], actionsList = []) {
   const keys = new Set();
+  const fnIdByCode = {};
+  functionsList.forEach((f) => {
+    if (f?.code != null && f?.id != null) fnIdByCode[String(f.code).toLowerCase()] = f.id;
+  });
+  const actIdByCode = {};
+  actionsList.forEach((a) => {
+    if (a?.code != null && a?.id != null) actIdByCode[String(a.code).toLowerCase()] = a.id;
+  });
+
+  const resolveFnId = (idVal, codeVal) => {
+    if (idVal != null && idVal !== '') return idVal;
+    if (codeVal != null) return fnIdByCode[String(codeVal).toLowerCase()] ?? null;
+    return null;
+  };
+  const resolveActId = (idVal, codeVal) => {
+    if (idVal != null && idVal !== '') return idVal;
+    if (codeVal != null) return actIdByCode[String(codeVal).toLowerCase()] ?? null;
+    return null;
+  };
+  const addFromPermString = (str) => {
+    const parts = String(str).trim().split('.');
+    if (parts.length >= 2) {
+      const aCode = parts.pop();
+      const fCode = parts.join('.');
+      const fid = resolveFnId(null, fCode);
+      const aid = resolveActId(null, aCode);
+      if (fid != null && aid != null) keys.add(`${fid}:${aid}`);
+    }
+  };
+
   const list = Array.isArray(raw)
     ? raw
     : Array.isArray(raw?.permissions)
       ? raw.permissions
-      : [];
+      : Array.isArray(raw?.rolePermissions)
+        ? raw.rolePermissions
+        : Array.isArray(raw?.content)
+          ? raw.content
+          : Array.isArray(raw?.data)
+            ? raw.data
+            : [];
+
   list.forEach((item) => {
-    const fid = item?.functionId ?? item?.function?.id;
+    if (typeof item === 'string') {
+      addFromPermString(item);
+      return;
+    }
+    if (!item || typeof item !== 'object') return;
+
+    const permStr = item.permissionCode || item.permission || (typeof item.code === 'string' && item.code.includes('.') ? item.code : null);
+    if (typeof permStr === 'string' && permStr.includes('.')) {
+      addFromPermString(permStr);
+      return;
+    }
+
+    const fid = resolveFnId(
+      item.functionId ?? item.function_id ?? item.function?.id ?? item.id?.functionId ?? (Array.isArray(item.actions) ? item.id : null),
+      item.functionCode ?? item.function_code ?? item.function?.code ?? (Array.isArray(item.actions) ? item.code : null)
+    );
     if (fid == null) return;
+
     if (Array.isArray(item.actionIds)) {
       item.actionIds.forEach((aid) => {
         if (aid != null) keys.add(`${fid}:${aid}`);
       });
-    } else {
-      const aid = item?.actionId ?? item?.action?.id;
-      if (aid != null) keys.add(`${fid}:${aid}`);
+      return;
     }
+    if (Array.isArray(item.actionCodes)) {
+      item.actionCodes.forEach((ac) => {
+        const aid = resolveActId(null, ac);
+        if (aid != null) keys.add(`${fid}:${aid}`);
+      });
+      return;
+    }
+    if (Array.isArray(item.actions)) {
+      item.actions.forEach((act) => {
+        const aid = typeof act === 'object'
+          ? resolveActId(act?.id ?? act?.actionId, act?.code ?? act?.actionCode)
+          : resolveActId(typeof act === 'number' ? act : null, typeof act === 'string' ? act : null);
+        if (aid != null) keys.add(`${fid}:${aid}`);
+      });
+      return;
+    }
+
+    const aid = resolveActId(
+      item.actionId ?? item.action_id ?? item.action?.id ?? item.id?.actionId,
+      item.actionCode ?? item.action_code ?? item.action?.code
+    );
+    if (aid != null) keys.add(`${fid}:${aid}`);
   });
+
   return keys;
 }
 
@@ -236,15 +310,17 @@ export default function SettingsPage() {
     setRoleLoadingPerms(true);
     try {
       const [fns, acts, rolePerms] = await Promise.all([
-        functionsList.length > 0 ? Promise.resolve(functionsList) : rolesApi.functions().catch(() => []),
-        actionsList.length > 0 ? Promise.resolve(actionsList) : rolesApi.actions().catch(() => []),
-        role ? rolesApi.rolePermissions(role.id).catch(() => []) : Promise.resolve([]),
+        functionsList.length > 0 ? Promise.resolve(functionsList) : rolesApi.functions(),
+        actionsList.length > 0 ? Promise.resolve(actionsList) : rolesApi.actions(),
+        role ? rolesApi.rolePermissions(role.id) : Promise.resolve([]),
       ]);
-      if (Array.isArray(fns)) setFunctionsList(fns);
-      if (Array.isArray(acts)) setActionsList(acts);
-      setSelectedPermKeys(extractPermKeys(rolePerms));
+      const fnArr = Array.isArray(fns) ? fns : [];
+      const actArr = Array.isArray(acts) ? acts : [];
+      setFunctionsList(fnArr);
+      setActionsList(actArr);
+      setSelectedPermKeys(extractPermKeys(rolePerms, fnArr, actArr));
     } catch (err) {
-      setRoleErr(err.message || 'Không thể tải danh sách chức năng / hành động.');
+      setRoleErr(err.message || 'Không thể tải danh sách chức năng / quyền của vai trò.');
     } finally {
       setRoleLoadingPerms(false);
     }

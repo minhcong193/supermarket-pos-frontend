@@ -1,10 +1,17 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { reportsApi } from '../api/services';
+import {
+  inventoriesApi,
+  normalizeProduct,
+  ordersApi,
+  productsApi,
+  reportsApi,
+  unitsApi,
+} from '../api/services';
 import { useApp } from '../context/AppContext';
 import { EmptyState } from '../components/UI';
 import { ORDER_STATUS_META, PAYMENT_METHOD_LABEL } from '../utils/constants';
-import { DOW_VI, formatDateISO, formatMoney, formatNumber, formatTime, pad } from '../utils/format';
+import { DOW_VI, formatDateISO, formatMoney, formatNumber, formatQty, formatTime, pad } from '../utils/format';
 import { AlertTriangle, Check } from 'lucide-react';
 
 export default function DashboardPage() {
@@ -13,6 +20,8 @@ export default function DashboardPage() {
   const [dash, setDash] = useState(null);
   const [sales7, setSales7] = useState(null);
   const [topProducts, setTopProducts] = useState([]);
+  const [recentOrders, setRecentOrders] = useState([]);
+  const [stockAlerts, setStockAlerts] = useState({ outOfStock: 0, lowStock: 0, items: [] });
   const [loading, setLoading] = useState(true);
 
   const load = useCallback(async () => {
@@ -26,7 +35,9 @@ export default function DashboardPage() {
       const from7 = new Date();
       from7.setDate(today.getDate() - 6);
       const canSales = hasPerm('report_sales.view');
-      const [d, s, tp] = await Promise.all([
+      const canOrder = hasPerm('order.view');
+      const canProduct = hasPerm('product.view');
+      const [d, s, tp, ords, prods, invs, unitList] = await Promise.all([
         reportsApi.dashboard(branchId),
         canSales
           ? reportsApi.sales({ branchId, from: formatDateISO(from7), to: formatDateISO(today) }).catch(() => null)
@@ -34,10 +45,61 @@ export default function DashboardPage() {
         canSales
           ? reportsApi.topProducts({ branchId, from: formatDateISO(from7), to: formatDateISO(today), limit: 5 }).catch(() => [])
           : Promise.resolve([]),
+        canOrder
+          ? ordersApi.list({ branchId }).catch(() => [])
+          : Promise.resolve([]),
+        canProduct
+          ? productsApi.list({ branchId, includeInactive: false }).catch(() => [])
+          : Promise.resolve([]),
+        canProduct && branchId
+          ? inventoriesApi.byBranch(branchId).catch(() => [])
+          : Promise.resolve([]),
+        canProduct
+          ? unitsApi.list().catch(() => [])
+          : Promise.resolve([]),
       ]);
       setDash(d);
       setSales7(s);
       setTopProducts(Array.isArray(tp) ? tp : []);
+      const orderArr = Array.isArray(ords) ? ords : ords?.content || [];
+      const sortedOrders = [...orderArr].sort(
+        (a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0)
+      );
+      setRecentOrders(sortedOrders.slice(0, 5));
+
+      const unitNameById = {};
+      (Array.isArray(unitList) ? unitList : []).forEach((u) => {
+        if (u?.id != null) unitNameById[u.id] = u.name;
+      });
+      const inventoryMap = {};
+      (Array.isArray(invs) ? invs : []).forEach((inv) => {
+        const pid = inv?.productId ?? inv?.product?.id;
+        if (pid != null) inventoryMap[pid] = inv;
+      });
+      const prodArr = (Array.isArray(prods) ? prods : prods?.content || [])
+        .map((p) => normalizeProduct(p, { inventoryMap, unitNameById }))
+        .filter((p) => p.active !== false && p.trackInventory !== false);
+
+      const outItems = [];
+      const lowItems = [];
+      prodArr.forEach((p) => {
+        if (p.onHandQuantity <= 0) {
+          outItems.push(p);
+        } else if (p.lowStockThreshold > 0 && p.onHandQuantity <= p.lowStockThreshold) {
+          lowItems.push(p);
+        }
+      });
+      outItems.sort((a, b) => a.onHandQuantity - b.onHandQuantity);
+      lowItems.sort(
+        (a, b) =>
+          a.onHandQuantity / Math.max(a.lowStockThreshold, 1) -
+          b.onHandQuantity / Math.max(b.lowStockThreshold, 1)
+      );
+      setStockAlerts({
+        outOfStock: outItems.length,
+        lowStock: lowItems.length,
+        items: [...outItems, ...lowItems],
+      });
     } finally {
       setLoading(false);
     }
@@ -51,7 +113,7 @@ export default function DashboardPage() {
     return (
       <div className="stack">
         <div className="kpis">
-          {[1, 2, 3, 4].map((i) => (
+          {[1, 2, 3].map((i) => (
             <div key={i} className="kpi" style={{ height: 100 }} />
           ))}
         </div>
@@ -59,14 +121,55 @@ export default function DashboardPage() {
     );
   }
 
-  const rev = dash.netRevenue || 0;
-  const revY = dash.yesterdayRevenue || 0;
-  const delta = revY ? Math.round(((rev - revY) / revY) * 100) : 0;
-  const nOrders = dash.orderCount || 0;
   const days = sales7?.dailyBreakdown || [];
+  const todayDate = new Date();
+  const todayStr = formatDateISO(todayDate);
+  const yesterdayDate = new Date(todayDate);
+  yesterdayDate.setDate(todayDate.getDate() - 1);
+  const yesterdayStr = formatDateISO(yesterdayDate);
+  const todayRow = days.find((d) => d.date === todayStr);
+  const yesterdayRow = days.find((d) => d.date === yesterdayStr);
+
+  const rev = Number(dash.netRevenue ?? dash.todayRevenue ?? todayRow?.netRevenue ?? 0);
+  const revY = Number(dash.yesterdayRevenue ?? yesterdayRow?.netRevenue ?? 0);
+  const delta = revY ? Math.round(((rev - revY) / revY) * 100) : 0;
+  const nOrders = Number(
+    dash.orderCount ??
+      dash.completedOrderCount ??
+      dash.todayOrderCount ??
+      dash.totalOrders ??
+      todayRow?.orderCount ??
+      0
+  );
+  const refunds = Number(
+    dash.totalRefunds ?? dash.refundAmount ?? dash.refunds ?? todayRow?.totalRefunds ?? todayRow?.refundAmount ?? 0
+  );
   const maxDay = Math.max(...days.map((x) => x.netRevenue || 0), 1);
   const scaleTop = Math.ceil(maxDay / 500000) * 500000 || 500000;
-  const todayStr = formatDateISO(new Date());
+
+  const dashAlertList = Array.isArray(dash.lowStockProducts)
+    ? dash.lowStockProducts
+    : Array.isArray(dash.stockAlerts)
+      ? dash.stockAlerts
+      : Array.isArray(dash.lowStockItems)
+        ? dash.lowStockItems
+        : [];
+  const alertItems =
+    dashAlertList.length > 0
+      ? dashAlertList.map((p) => ({
+          ...p,
+          id: p.id ?? p.productId,
+          name: p.name || p.productName || '—',
+          onHandQuantity: Number(p.onHandQuantity ?? p.quantityOnHand ?? p.quantity ?? 0),
+          lowStockThreshold: Number(p.lowStockThreshold ?? p.minStock ?? 0),
+          baseUnitName: p.baseUnitName || p.unitName || p.unit || '',
+        }))
+      : stockAlerts.items;
+  const dashOutCount = Number(dash.outOfStockCount ?? dash.outOfStockProductCount ?? 0);
+  const dashLowCount = Number(dash.lowStockCount ?? dash.lowStockProductCount ?? 0);
+  const outOfStockCount = dashOutCount > 0 ? dashOutCount : stockAlerts.outOfStock;
+  const lowStockCount = dashLowCount > 0 ? dashLowCount : stockAlerts.lowStock;
+  const totalAlertCount = outOfStockCount + lowStockCount;
 
   return (
     <div className="stack">
@@ -81,7 +184,7 @@ export default function DashboardPage() {
 
       <div className="kpis">
         <div className="kpi">
-          <span className="kpi-l">Doanh thu thuần hôm nay</span>
+          <span className="kpi-l">Doanh thu hôm nay</span>
           <span className="kpi-v">{formatMoney(rev)}</span>
           <span className="kpi-s">
             <b className={delta >= 0 ? 'up' : 'down'}>
@@ -95,19 +198,11 @@ export default function DashboardPage() {
           <span className="kpi-l">Đơn hàng hôm nay</span>
           <span className="kpi-v">{nOrders}</span>
           <span className="kpi-s">
-            TB {formatMoney(nOrders ? rev / nOrders : 0)}/đơn · Hoàn {formatMoney(dash.totalRefunds || 0)}
+            TB {formatMoney(nOrders ? rev / nOrders : 0)}/đơn · Hoàn {formatMoney(refunds)}
           </span>
         </div>
 
-        {canViewCost ? (
-          <div className="kpi">
-            <span className="kpi-l">Lợi nhuận gộp</span>
-            <span className="kpi-v">{formatMoney(dash.grossProfit || 0)}</span>
-            <span className="kpi-s">
-              Biên {rev ? Math.round(((dash.grossProfit || 0) / rev) * 100) : 0}% · giá vốn bình quân
-            </span>
-          </div>
-        ) : (
+        {!canViewCost && (
           <div className="kpi">
             <span className="kpi-l">Tiền mặt trong két</span>
             <span className="kpi-v">{currentShift ? formatMoney(currentShift.expectedCash) : '—'}</span>
@@ -119,12 +214,10 @@ export default function DashboardPage() {
 
         <div className="kpi">
           <span className="kpi-l">Cảnh báo tồn kho</span>
-          <span className="kpi-v">
-            {(dash.lowStockCount || 0) + (dash.outOfStockCount || 0)} SP
-          </span>
+          <span className="kpi-v">{totalAlertCount} SP</span>
           <span className="kpi-s">
-            <span className="down">{dash.outOfStockCount || 0} hết hàng</span> ·{' '}
-            <span>{dash.lowStockCount || 0} sắp hết</span>
+            <span className="down">{outOfStockCount} hết hàng</span> ·{' '}
+            <span>{lowStockCount} sắp hết</span>
           </span>
         </div>
       </div>
@@ -176,26 +269,30 @@ export default function DashboardPage() {
 
         <section className="card">
           <div className="card-h">
-            <h2>Sắp hết & hết hàng</h2>
-            <span className={`badge ${dash.lowStockProducts?.length ? 'b-warn' : 'b-good'}`}>
-              {dash.lowStockProducts?.length || 0} mặt hàng
+            <h2>Sắp hết &amp; hết hàng</h2>
+            <span className={`badge ${alertItems.length ? 'b-warn' : 'b-good'}`}>
+              {alertItems.length} mặt hàng
             </span>
           </div>
-          {dash.lowStockProducts?.length > 0 ? (
+          {alertItems.length > 0 ? (
             <div className="rows">
-              {dash.lowStockProducts.map((p) => (
+              {alertItems.map((p) => (
                 <div key={p.id} className="row">
                   <div className="row-main">
                     <b>{p.name}</b>
                     <span>
-                      Định mức {p.lowStockThreshold} {p.baseUnitName}
+                      Định mức {formatQty(p.lowStockThreshold)} {p.baseUnitName}
                     </span>
                   </div>
                   {p.onHandQuantity <= 0 ? (
-                    <span className="badge b-bad">Hết hàng</span>
+                    <span className="badge b-bad">
+                      {p.onHandQuantity < 0
+                        ? `Âm ${formatQty(p.onHandQuantity)} ${p.baseUnitName}`
+                        : 'Hết hàng'}
+                    </span>
                   ) : (
                     <span className="badge b-warn">
-                      Còn {p.onHandQuantity} {p.baseUnitName}
+                      Còn {formatQty(p.onHandQuantity)} {p.baseUnitName}
                     </span>
                   )}
                   {hasPerm('purchase.create') && (
@@ -230,26 +327,35 @@ export default function DashboardPage() {
               </button>
             )}
           </div>
-          <div className="rows">
-            {(dash.recentOrders || []).map((o) => {
-              const st = ORDER_STATUS_META[o.status] || { label: o.status, badge: 'b-muted' };
-              const pm = o.payments?.[0]?.method ? PAYMENT_METHOD_LABEL[o.payments[0].method] : '';
-              return (
-                <div key={o.id} className="row">
-                  <div className="row-main">
-                    <b className="mono">{o.code}</b>
-                    <span>
-                      {formatTime(o.createdAt)} · {o.customerName || 'Khách lẻ'} {pm ? `· ${pm}` : ''}
-                    </span>
+          {((dash.recentOrders?.length ? dash.recentOrders : recentOrders) || []).length > 0 ? (
+            <div className="rows">
+              {(dash.recentOrders?.length ? dash.recentOrders : recentOrders).map((o) => {
+                const st = ORDER_STATUS_META[o.status] || { label: o.status, badge: 'b-muted' };
+                const methodCode = o.payments?.[0]?.method || o.paymentMethod;
+                const pm = methodCode ? PAYMENT_METHOD_LABEL[methodCode] || methodCode : '';
+                return (
+                  <div key={o.id} className="row">
+                    <div className="row-main">
+                      <b className="mono">{o.code}</b>
+                      <span>
+                        {formatTime(o.createdAt)} · {o.customerName || 'Khách lẻ'} {pm ? `· ${pm}` : ''}
+                      </span>
+                    </div>
+                    {o.status !== 'COMPLETED' && <span className={`badge ${st.badge}`}>{st.label}</span>}
+                    <div className="row-end">
+                      <b>{formatMoney(o.totalPayable ?? o.finalAmount ?? o.totalAmount ?? 0)}</b>
+                    </div>
                   </div>
-                  {o.status !== 'COMPLETED' && <span className={`badge ${st.badge}`}>{st.label}</span>}
-                  <div className="row-end">
-                    <b>{formatMoney(o.totalPayable)}</b>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
+                );
+              })}
+            </div>
+          ) : (
+            <EmptyState
+              icon={<Check size={24} />}
+              title="Chưa có đơn hàng nào"
+              description="Các đơn hàng mới nhất sẽ hiển thị tại đây."
+            />
+          )}
         </section>
 
         <section className="card">
@@ -267,7 +373,8 @@ export default function DashboardPage() {
                 <div className="row-end">
                   <b>{formatMoney(tp.netRevenue)}</b>
                   <div className="cell-sub">
-                    {formatNumber(tp.baseQuantitySold)} {tp.unitName}
+                    SL: {formatQty(tp.baseQuantitySold)}
+                    {tp.unitName ? ` ${tp.unitName}` : ''}
                   </div>
                 </div>
               </div>

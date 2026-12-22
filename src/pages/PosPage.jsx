@@ -1,6 +1,6 @@
 import React, { useEffect, useState, useCallback, useRef, useMemo } from 'react';
 import {
-  customersApi, ordersApi, productGroupsApi, productsApi, shiftsApi
+  customersApi, inventoriesApi, normalizeProduct, ordersApi, productGroupsApi, productsApi, shiftsApi, unitsApi
 } from '../api/services';
 import { useApp } from '../context/AppContext';
 import { useToast } from '../components/ToastContext';
@@ -68,12 +68,24 @@ export default function PosPage() {
   const cart = tabs[activeIdx] || tabs[0];
 
   const loadCatalog = useCallback(async () => {
-    const [prods, grps, custs] = await Promise.all([
+    const [prods, grps, custs, invs, unitList] = await Promise.all([
       hasPerm('product.view') ? productsApi.list({ branchId }).catch(() => []) : Promise.resolve([]),
       hasPerm('product.view') ? productGroupsApi.list().catch(() => []) : Promise.resolve([]),
       hasPerm('customer.view') ? customersApi.list().catch(() => []) : Promise.resolve([]),
+      hasPerm('product.view') && branchId ? inventoriesApi.byBranch(branchId).catch(() => []) : Promise.resolve([]),
+      hasPerm('product.view') ? unitsApi.list().catch(() => []) : Promise.resolve([]),
     ]);
-    setProducts(Array.isArray(prods) ? prods : []);
+    const unitNameById = {};
+    (Array.isArray(unitList) ? unitList : []).forEach((u) => {
+      if (u?.id != null) unitNameById[u.id] = u.name;
+    });
+    const inventoryMap = {};
+    (Array.isArray(invs) ? invs : []).forEach((inv) => {
+      const pid = inv?.productId ?? inv?.product?.id;
+      if (pid != null) inventoryMap[pid] = inv;
+    });
+    const rawProds = Array.isArray(prods) ? prods : prods?.content || [];
+    setProducts(rawProds.map((p) => normalizeProduct(p, { inventoryMap, unitNameById })));
     setGroups(Array.isArray(grps) ? grps : []);
     setCustomers(Array.isArray(custs) ? custs : []);
   }, [branchId, hasPerm]);

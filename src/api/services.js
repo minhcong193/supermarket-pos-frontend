@@ -62,11 +62,119 @@ export const branchesApi = {
 };
 
 // 5. Hàng hóa, Đơn vị & Tồn kho (M2)
+export function normalizeProduct(p, { inventoryMap, unitNameById } = {}) {
+  if (!p || typeof p !== 'object') return p;
+
+  const rawUnits = Array.isArray(p.units)
+    ? p.units
+    : Array.isArray(p.productUnits)
+      ? p.productUnits
+      : [];
+
+  const units = rawUnits.map((u) => {
+    const uId = u.unitId ?? u.unit?.id;
+    const isBase = u.isBaseUnit ?? u.baseUnit ?? Number(u.conversionRate) === 1;
+    return {
+      ...u,
+      unitId: uId,
+      isBaseUnit: !!isBase,
+      isDefaultSale: !!(u.isDefaultSale ?? u.defaultSale),
+      unitName: u.unitName || u.name || u.unit?.name || (uId != null ? unitNameById?.[uId] : '') || '',
+      unitCode: u.unitCode || u.code || u.unit?.code || '',
+    };
+  });
+
+  const baseUnit =
+    units.find((u) => u.isBaseUnit) ||
+    units.find((u) => Number(u.conversionRate) === 1) ||
+    units[0] ||
+    null;
+
+  const unitId = p.unitId ?? baseUnit?.unitId ?? p.baseUnit?.id ?? null;
+  const baseUnitName =
+    p.baseUnitName ||
+    baseUnit?.unitName ||
+    p.unitName ||
+    p.baseUnit?.name ||
+    (unitId != null ? unitNameById?.[unitId] : '') ||
+    '';
+
+  const inv =
+    p.inventory ||
+    p.branchInventory ||
+    (Array.isArray(p.inventories) ? p.inventories[0] : null) ||
+    inventoryMap?.[p.id] ||
+    null;
+
+  const ownOnHand = p._stockMissing ? null : (p.onHandQuantity ?? p.quantityOnHand);
+  const rawOnHand =
+    ownOnHand ?? inv?.onHandQuantity ?? inv?.quantityOnHand ?? inv?.quantity ?? inv?.stockQuantity;
+  const stockMissing = rawOnHand == null;
+  const onHandQuantity = stockMissing ? 0 : Number(rawOnHand);
+
+  const ownReserved = p._stockMissing ? null : p.reservedQuantity;
+  const reservedQuantity = Number(ownReserved ?? inv?.reservedQuantity ?? 0);
+
+  const ownAvail = p._stockMissing ? null : p.availableQuantity;
+  const rawAvail = ownAvail ?? inv?.availableQuantity;
+  const availableQuantity = rawAvail != null ? Number(rawAvail) : onHandQuantity - reservedQuantity;
+
+  const rawCost = p.costPrice ?? p.averageCost ?? inv?.averageCost ?? inv?.costPrice;
+  const costPrice = rawCost != null ? Number(rawCost) : null;
+
+  const rawSalePrice = p.salePrice ?? baseUnit?.salePrice ?? p.baseSalePrice;
+  const salePrice = rawSalePrice != null ? Number(rawSalePrice) : 0;
+
+  const ownLowStock = p._stockMissing ? null : p.lowStockThreshold;
+  const lowStockThreshold = Number(
+    ownLowStock ?? inv?.lowStockThreshold ?? inv?.minStock ?? 0
+  );
+
+  const ownFormattedStock = p._formattedStockMissing ? null : p.formattedStock;
+  const rawFormattedStock = ownFormattedStock || inv?.formattedStock || null;
+  const formattedStockMissing = !rawFormattedStock;
+  const formattedStock =
+    rawFormattedStock ||
+    (baseUnitName ? `${onHandQuantity} ${baseUnitName}` : String(onHandQuantity));
+
+  return {
+    ...p,
+    units,
+    unitId,
+    baseUnitName,
+    barcode: p.barcode || baseUnit?.barcode || '',
+    salePrice,
+    costPrice,
+    onHandQuantity,
+    reservedQuantity,
+    availableQuantity,
+    lowStockThreshold,
+    formattedStock,
+    _stockMissing: stockMissing,
+    _formattedStockMissing: formattedStockMissing,
+    groupId: p.groupId ?? p.group?.id ?? p.productGroup?.id ?? null,
+    groupName: p.groupName || p.group?.name || p.productGroup?.name || '',
+    active: p.active ?? p.isActive ?? true,
+  };
+}
+
+function normalizeProductPage(res) {
+  if (Array.isArray(res)) return res.map((p) => normalizeProduct(p));
+  if (res && Array.isArray(res.content)) {
+    return { ...res, content: res.content.map((p) => normalizeProduct(p)) };
+  }
+  return res;
+}
+
 export const productsApi = {
-  list: (params) => api.get('/api/v1/products', params),
-  search: (params) => api.get('/api/v1/products/search', params),
-  get: (id, params) => api.get(`/api/v1/products/${id}`, params),
-  byBarcode: (barcode, params) => api.get(`/api/v1/products/barcode/${encodeURIComponent(barcode)}`, params),
+  list: (params) => api.get('/api/v1/products', params).then(normalizeProductPage),
+  search: (params) => api.get('/api/v1/products/search', params).then(normalizeProductPage),
+  get: (id, params) => api.get(`/api/v1/products/${id}`, params).then((p) => normalizeProduct(p)),
+  byBarcode: (barcode, params) =>
+    api.get(`/api/v1/products/barcode/${encodeURIComponent(barcode)}`, params).then((res) => {
+      if (res?.product) return { ...res, product: normalizeProduct(res.product) };
+      return res?.id ? normalizeProduct(res) : res;
+    }),
   create: (data) => api.post('/api/v1/products', data),
   createQuick: (data) => api.post('/api/v1/products/quick', data),
   update: (id, data) => api.put(`/api/v1/products/${id}`, data),
@@ -194,10 +302,41 @@ export const stockApi = {
   ledger: (productId, branchId) => api.get('/api/v1/stock/ledger', { productId, branchId }),
 };
 
+function normalizeTopProduct(tp) {
+  if (!tp || typeof tp !== 'object') return tp;
+  const qty =
+    tp.totalBaseQuantitySold ??
+    tp.baseQuantitySold ??
+    tp.totalBaseQuantity ??
+    tp.netBaseQuantity ??
+    tp.baseQuantity ??
+    tp.quantitySold ??
+    tp.totalQuantitySold ??
+    tp.totalSoldQuantity ??
+    tp.netQuantitySold ??
+    tp.totalQuantity ??
+    tp.soldQuantity ??
+    tp.quantity ??
+    0;
+  return {
+    ...tp,
+    sku: tp.sku || tp.productSku || tp.productCode || '',
+    unitName: tp.baseUnitName || tp.unitName || tp.unit || '',
+    totalBaseQuantitySold: Number(qty),
+    baseQuantitySold: Number(qty),
+    netRevenue: Number(tp.netRevenue ?? tp.revenue ?? tp.totalRevenue ?? 0),
+    grossProfit: tp.grossProfit ?? tp.profit ?? null,
+  };
+}
+
 // 9. Tổng quan & Báo cáo (M8)
 export const reportsApi = {
   dashboard: (branchId) => api.get('/api/v1/reports/dashboard', branchId ? { branchId } : undefined),
   sales: (params) => api.get('/api/v1/reports/sales', params),
-  topProducts: (params) => api.get('/api/v1/reports/top-products', params),
+  topProducts: (params) =>
+    api.get('/api/v1/reports/top-products', params).then((res) => {
+      const list = Array.isArray(res) ? res : res?.items || res?.content || [];
+      return list.map(normalizeTopProduct);
+    }),
   stock: (params) => api.get('/api/v1/reports/stock', params),
 };

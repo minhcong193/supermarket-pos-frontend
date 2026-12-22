@@ -39,9 +39,9 @@ export const NAV_ITEMS = [
   {
     to: '/inventory',
     label: 'Kho',
-    desc: 'Nhập hàng, kiểm kê, xuất hủy & thẻ kho',
+    desc: 'Quản lý nhập hàng',
     icon: Warehouse,
-    anyPerms: ['purchase.view', 'stocktake.view', 'disposal.view', 'stock.view'],
+    anyPerms: ['purchase.view'],
   },
   {
     to: '/partners',
@@ -53,7 +53,7 @@ export const NAV_ITEMS = [
   {
     to: '/reports',
     label: 'Báo cáo',
-    desc: 'Doanh thu, lợi nhuận, Xuất – Nhập – Tồn',
+    desc: 'Doanh thu, lợi nhuận & nhập xuất tồn',
     icon: BarChart3,
     anyPerms: ['report_sales.view', 'report_stock.view'],
   },

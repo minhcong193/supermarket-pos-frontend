@@ -1,6 +1,6 @@
 import React, { useEffect, useState, useCallback, useMemo } from 'react';
 import {
-  inventoriesApi, productGroupsApi, productsApi, unitsApi
+  inventoriesApi, normalizeProduct, productGroupsApi, productsApi, unitsApi
 } from '../api/services';
 import { useApp } from '../context/AppContext';
 import { useToast } from '../components/ToastContext';
@@ -61,7 +61,7 @@ export default function ProductsPage() {
   const pageSize = 10;
 
   const load = useCallback(async () => {
-    const [res, g, u] = await Promise.all([
+    const [res, g, u, invs] = await Promise.all([
       productsApi.search({
         keyword: q.trim() || undefined,
         groupId: groupId || undefined,
@@ -73,18 +73,33 @@ export default function ProductsPage() {
       }),
       productGroupsApi.list(),
       unitsApi.list(),
+      branchId ? inventoriesApi.byBranch(branchId).catch(() => []) : Promise.resolve([]),
     ]);
+    const unitArr = Array.isArray(u) ? u : [];
+    const unitNameById = {};
+    unitArr.forEach((unit) => {
+      if (unit?.id != null) unitNameById[unit.id] = unit.name;
+    });
+    const inventoryMap = {};
+    (Array.isArray(invs) ? invs : []).forEach((inv) => {
+      const pid = inv?.productId ?? inv?.product?.id;
+      if (pid != null) inventoryMap[pid] = inv;
+    });
+
+    const rawItems = Array.isArray(res) ? res : res?.content || [];
+    const merged = rawItems.map((p) => normalizeProduct(p, { inventoryMap, unitNameById }));
+
     if (Array.isArray(res)) {
-      setProducts(res);
-      setTotalElements(res.length);
+      setProducts(merged);
+      setTotalElements(merged.length);
       setTotalPages(1);
     } else {
-      setProducts(res?.content || []);
-      setTotalElements(res?.totalElements ?? (res?.content?.length || 0));
+      setProducts(merged);
+      setTotalElements(res?.totalElements ?? merged.length);
       setTotalPages(Math.max(1, res?.totalPages || 1));
     }
     setGroups(Array.isArray(g) ? g : []);
-    setUnits(Array.isArray(u) ? u : []);
+    setUnits(unitArr);
   }, [branchId, includeInactive, q, groupId, stockStatus, page]);
 
   useEffect(() => {
