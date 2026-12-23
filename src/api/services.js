@@ -223,15 +223,7 @@ export const inventoriesApi = {
   checkOrderStock: (data) => api.post('/api/v1/product-inventories/check-order-stock', data),
 };
 
-// 6. Đối tác (M6)
-export const customersApi = {
-  list: (keyword) => api.get('/api/v1/customers', keyword ? { keyword } : undefined),
-  get: (id) => api.get(`/api/v1/customers/${id}`),
-  create: (data) => api.post('/api/v1/customers', data),
-  update: (id, data) => api.put(`/api/v1/customers/${id}`, data),
-  remove: (id) => api.del(`/api/v1/customers/${id}`),
-};
-
+// 6. Đối tác — Nhà cung cấp (M6)
 export const suppliersApi = {
   list: (keyword) => api.get('/api/v1/suppliers', keyword ? { keyword } : undefined),
   get: (id) => api.get(`/api/v1/suppliers/${id}`),

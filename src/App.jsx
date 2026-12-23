@@ -100,7 +100,7 @@ function AppRoutes() {
         <Route
           path="/partners"
           element={
-            <RequirePerm anyPerms={['customer.view', 'supplier.view']}>
+            <RequirePerm anyPerms={['supplier.view']}>
               <PartnersPage />
             </RequirePerm>
           }
@@ -116,7 +116,7 @@ function AppRoutes() {
         <Route
           path="/settings"
           element={
-            <RequirePerm anyPerms={['store.view', 'branch.view', 'staff.view', 'role.view']}>
+            <RequirePerm anyPerms={['store.view', 'staff.view', 'role.view']}>
               <SettingsPage />
             </RequirePerm>
           }

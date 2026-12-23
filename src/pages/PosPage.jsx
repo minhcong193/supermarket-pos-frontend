@@ -1,7 +1,14 @@
 import React, { useEffect, useState, useCallback, useRef, useMemo } from 'react';
 import {
-  customersApi, inventoriesApi, normalizeProduct, ordersApi, productGroupsApi, productsApi, shiftsApi, unitsApi
+  inventoriesApi, normalizeProduct, ordersApi, productGroupsApi, productsApi, shiftsApi, unitsApi
 } from '../api/services';
+import {
+  SEPAY_CONFIG,
+  cancelSepayIntent,
+  createSepayIntent,
+  getSepayIntentStatus,
+  subscribeSepayStream,
+} from '../api/sepay';
 import { useApp } from '../context/AppContext';
 import { useToast } from '../components/ToastContext';
 import { ConfirmDialog, EmptyState, Modal, QrSvg } from '../components/UI';
@@ -10,15 +17,14 @@ import {
   formatDateTime, formatMoney, formatNumber, generateUUID, normalizeVi, parseMoney
 } from '../utils/format';
 import {
-  ScanBarcode, Search, ShoppingCart, Plus, X, Trash2, Users, Wallet,
-  Check, Printer, AlertTriangle
+  Search, ShoppingCart, Plus, X, Trash2, Wallet,
+  Check, AlertTriangle, RefreshCw, CheckCircle2
 } from 'lucide-react';
 
 let cartIdSeq = 1;
 const createCart = () => ({
   id: cartIdSeq++,
   items: [], // { product, productUnitId, quantity }
-  customer: null,
   discountType: 'AMOUNT',
   discountValue: '',
 });
@@ -29,10 +35,8 @@ export default function PosPage() {
 
   const [products, setProducts] = useState([]);
   const [groups, setGroups] = useState([]);
-  const [customers, setCustomers] = useState([]);
   const [groupId, setGroupId] = useState('');
   const [query, setQuery] = useState('');
-  const [custQuery, setCustQuery] = useState('');
 
   // Multi-tab carts
   const [tabs, setTabs] = useState([createCart()]);
@@ -56,22 +60,27 @@ export default function PosPage() {
   const [payErr, setPayErr] = useState('');
   const [paying, setPaying] = useState(false);
 
+  // SePay Option B state (BE tạo QR + Webhook tự chốt đơn + đẩy SSE sang FE)
+  const [sepayIntent, setSepayIntent] = useState(null);
+  const [sepayState, setSepayState] = useState('idle'); // 'idle' | 'creating' | 'listening' | 'paid' | 'failed' | 'expired' | 'error'
+  const [sepayMatch, setSepayMatch] = useState(null);
+  const [sepayErr, setSepayErr] = useState('');
+  const [sepayChecking, setSepayChecking] = useState(false);
+  const [sepaySseOnline, setSepaySseOnline] = useState(false);
+  const [sepayNow, setSepayNow] = useState(() => Date.now());
+  const sepayCompletedRef = useRef(false);
+  const handleSepayPaidRef = useRef(null);
+
   // Receipt modal state
   const [receiptOrder, setReceiptOrder] = useState(null);
-
-  // Quick add customer modal
-  const [quickCustOpen, setQuickCustOpen] = useState(false);
-  const [qcName, setQcName] = useState('');
-  const [qcPhone, setQcPhone] = useState('');
 
   const scanRef = useRef(null);
   const cart = tabs[activeIdx] || tabs[0];
 
   const loadCatalog = useCallback(async () => {
-    const [prods, grps, custs, invs, unitList] = await Promise.all([
+    const [prods, grps, invs, unitList] = await Promise.all([
       hasPerm('product.view') ? productsApi.list({ branchId }).catch(() => []) : Promise.resolve([]),
       hasPerm('product.view') ? productGroupsApi.list().catch(() => []) : Promise.resolve([]),
-      hasPerm('customer.view') ? customersApi.list().catch(() => []) : Promise.resolve([]),
       hasPerm('product.view') && branchId ? inventoriesApi.byBranch(branchId).catch(() => []) : Promise.resolve([]),
       hasPerm('product.view') ? unitsApi.list().catch(() => []) : Promise.resolve([]),
     ]);
@@ -87,7 +96,6 @@ export default function PosPage() {
     const rawProds = Array.isArray(prods) ? prods : prods?.content || [];
     setProducts(rawProds.map((p) => normalizeProduct(p, { inventoryMap, unitNameById })));
     setGroups(Array.isArray(grps) ? grps : []);
-    setCustomers(Array.isArray(custs) ? custs : []);
   }, [branchId, hasPerm]);
 
   useEffect(() => {
@@ -114,7 +122,7 @@ export default function PosPage() {
     const discVal = parseMoney(cart.discountValue);
     const payload = {
       branchId,
-      customerId: cart.customer?.id || null,
+      customerId: null,
       items: cart.items.map((it) => ({
         productId: it.product.id,
         productUnitId: it.productUnitId,
@@ -234,14 +242,6 @@ export default function PosPage() {
     );
   }, [products, groupId, query]);
 
-  const filteredCustomers = useMemo(() => {
-    const kw = normalizeVi(custQuery);
-    if (!kw) return [];
-    return customers
-      .filter((c) => normalizeVi(c.name).includes(kw) || (c.phone || '').includes(custQuery.trim()))
-      .slice(0, 5);
-  }, [customers, custQuery]);
-
   const handleOpenShift = async (e) => {
     e.preventDefault();
     const val = parseMoney(openingCash);
@@ -262,31 +262,12 @@ export default function PosPage() {
     }
   };
 
-  const openPayment = () => {
-    if (!preview || cart.items.length === 0 || previewErr) return;
-    setPayMethod('CASH');
-    setPayGiven(String(preview.totalPayable));
-    setPayIdemKey(generateUUID());
-    setPayErr('');
-    setPayOpen(true);
-  };
-
-  const handleCheckout = async () => {
-    if (!preview) return;
-    const total = preview.totalPayable;
-    const given = payMethod === 'CASH' ? parseMoney(payGiven) : total;
-    if (payMethod === 'CASH' && (Number.isNaN(given) || given < total)) {
-      setPayErr(`Tiền khách đưa chưa đủ (cần tối thiểu ${formatMoney(total)}).`);
-      return;
-    }
-
-    setPaying(true);
-    setPayErr('');
-    try {
+  const buildOrderDraft = useCallback(
+    (idemKey) => {
       const discVal = parseMoney(cart.discountValue);
-      const order = await ordersApi.create({
+      return {
         branchId,
-        customerId: cart.customer?.id || null,
+        customerId: null,
         items: cart.items.map((it) => ({
           productId: it.product.id,
           productUnitId: it.productUnitId,
@@ -298,14 +279,28 @@ export default function PosPage() {
         })),
         orderDiscountType: !Number.isNaN(discVal) && discVal > 0 ? cart.discountType : null,
         orderDiscountValue: !Number.isNaN(discVal) && discVal > 0 ? discVal : 0,
-        clientExpectedTotal: total,
-        payments: [{ method: payMethod, amount: given, reference: null }],
-        idempotencyKey: payIdemKey,
-      });
+        clientExpectedTotal: preview?.totalPayable ?? 0,
+        idempotencyKey: idemKey,
+        note: null,
+      };
+    },
+    [branchId, cart, preview?.totalPayable]
+  );
 
+  const finalizeOrderSuccess = useCallback(
+    async (order, { fromSepay = false, referenceCode = null } = {}) => {
       setPayOpen(false);
+      setSepayIntent(null);
+      setSepayState('idle');
+      setSepaySseOnline(false);
       setReceiptOrder(order);
-      toast(`Đã chốt đơn ${order.code} · ${formatMoney(order.totalPayable)}`);
+      if (fromSepay) {
+        toast(
+          `SePay đã nhận thanh toán${referenceCode ? ` (${referenceCode})` : ''} · Chốt đơn ${order.code}`
+        );
+      } else {
+        toast(`Đã chốt đơn ${order.code} · ${formatMoney(order.totalPayable)}`);
+      }
 
       // Reset or close current cart tab
       setTabs((prev) => {
@@ -317,6 +312,152 @@ export default function PosPage() {
         return [createCart()];
       });
       await Promise.all([loadCatalog(), refreshShift()]);
+    },
+    [activeIdx, loadCatalog, refreshShift, toast]
+  );
+
+  const handleSepayPaid = useCallback(
+    async (payload) => {
+      if (sepayCompletedRef.current) return;
+      sepayCompletedRef.current = true;
+      setSepayState('paid');
+      setSepayMatch(payload);
+      setSepayErr('');
+
+      try {
+        let order = payload?.order || null;
+        if (!order && payload?.orderId) {
+          order = await ordersApi.get(payload.orderId);
+        }
+        if (order) {
+          await finalizeOrderSuccess(order, {
+            fromSepay: true,
+            referenceCode: payload?.referenceCode || payload?.reference || null,
+          });
+        } else {
+          // Trường hợp BE chỉ báo PAID nhưng chưa trả object order
+          toast('Đã nhận thanh toán qua SePay. Đang làm mới dữ liệu…');
+          setPayOpen(false);
+          await Promise.all([loadCatalog(), refreshShift()]);
+        }
+      } catch (err) {
+        sepayCompletedRef.current = false;
+        setSepayErr(err.message || 'Đã nhận tiền nhưng không tải được chi tiết đơn hàng.');
+      }
+    },
+    [finalizeOrderSuccess, loadCatalog, refreshShift, toast]
+  );
+
+  handleSepayPaidRef.current = handleSepayPaid;
+
+  const initSepayIntent = useCallback(
+    async (forceNewKey = false) => {
+      if (!preview || cart.items.length === 0) return;
+      const nextIdemKey = forceNewKey || !payIdemKey ? generateUUID() : payIdemKey;
+      if (nextIdemKey !== payIdemKey) setPayIdemKey(nextIdemKey);
+
+      setSepayState('creating');
+      setSepayErr('');
+      setSepayMatch(null);
+      setSepaySseOnline(false);
+      sepayCompletedRef.current = false;
+
+      try {
+        const intent = await createSepayIntent(buildOrderDraft(nextIdemKey));
+        setSepayIntent(intent);
+        setSepayNow(Date.now());
+        const status = String(intent?.status || 'PENDING').toUpperCase();
+        if (status === 'PAID' || status === 'COMPLETED') {
+          await handleSepayPaidRef.current?.(intent);
+        } else if (status === 'FAILED') {
+          setSepayState('failed');
+          setSepayMatch(intent);
+          setSepayErr(intent?.errorMessage || 'Không thể tự động chốt đơn sau khi nhận tiền.');
+        } else if (status === 'EXPIRED' || status === 'CANCELLED') {
+          setSepayState('expired');
+        } else {
+          setSepayState('listening');
+        }
+      } catch (err) {
+        setSepayState('error');
+        setSepayErr(err.message || 'Không thể khởi tạo mã QR SePay từ máy chủ.');
+      }
+    },
+    [buildOrderDraft, cart.items.length, payIdemKey, preview]
+  );
+
+  const cancelPendingSepay = useCallback(
+    (intentToCancel) => {
+      if (intentToCancel?.paymentCode && !sepayCompletedRef.current) {
+        cancelSepayIntent(intentToCancel.paymentCode).catch(() => {});
+      }
+    },
+    []
+  );
+
+  const openPayment = () => {
+    if (!preview || cart.items.length === 0 || previewErr) return;
+    setPayMethod('CASH');
+    setPayGiven(String(preview.totalPayable));
+    setPayIdemKey(generateUUID());
+    setPayErr('');
+    setSepayIntent(null);
+    setSepayState('idle');
+    setSepayMatch(null);
+    setSepayErr('');
+    setSepaySseOnline(false);
+    sepayCompletedRef.current = false;
+    setPayOpen(true);
+  };
+
+  const closePaymentModal = () => {
+    if (paying) return;
+    cancelPendingSepay(sepayIntent);
+    setSepayIntent(null);
+    setSepayState('idle');
+    setSepaySseOnline(false);
+    setPayOpen(false);
+  };
+
+  const handleSelectPayMethod = (nextMethod) => {
+    if (nextMethod === payMethod) return;
+    setPayErr('');
+    if (payMethod === 'BANK_TRANSFER' && nextMethod === 'CASH') {
+      cancelPendingSepay(sepayIntent);
+      setSepayIntent(null);
+      setSepayState('idle');
+      setSepaySseOnline(false);
+      setPayIdemKey(generateUUID());
+    }
+    setPayMethod(nextMethod);
+    if (nextMethod === 'BANK_TRANSFER') {
+      initSepayIntent(false);
+    }
+  };
+
+  const handleCheckout = async () => {
+    if (!preview) return;
+    const total = preview.totalPayable;
+    const given = payMethod === 'CASH' ? parseMoney(payGiven) : total;
+    if (payMethod === 'CASH' && (Number.isNaN(given) || given < total)) {
+      setPayErr(`Tiền khách đưa chưa đủ (cần tối thiểu ${formatMoney(total)}).`);
+      return;
+    }
+
+    const paymentRef =
+      payMethod === 'BANK_TRANSFER'
+        ? sepayMatch?.referenceCode || sepayIntent?.paymentCode || null
+        : null;
+
+    setPaying(true);
+    setPayErr('');
+    try {
+      const order = await ordersApi.create({
+        ...buildOrderDraft(payIdemKey),
+        payments: [{ method: payMethod, amount: given, reference: paymentRef }],
+      });
+      sepayCompletedRef.current = true;
+      await finalizeOrderSuccess(order);
     } catch (e) {
       if (e.code === 'PRICE_MISMATCH') {
         setPayErr(`${e.message} (Tổng mới: ${formatMoney(e.result?.server_total || 0)})`);
@@ -328,22 +469,82 @@ export default function PosPage() {
     }
   };
 
-  const handleQuickAddCustomer = async (e) => {
-    e.preventDefault();
-    if (!qcName.trim() || !qcPhone.trim()) return;
+  const checkSepayStatusOnce = useCallback(async () => {
+    const code = sepayIntent?.paymentCode;
+    if (!code || sepayCompletedRef.current) return;
+    setSepayChecking(true);
     try {
-      const c = await customersApi.create({ name: qcName.trim(), phone: qcPhone.trim() });
-      setCustomers((prev) => [c, ...prev]);
-      updateCart((cur) => ({ ...cur, customer: c }));
-      setCustQuery('');
-      setQuickCustOpen(false);
-      setQcName('');
-      setQcPhone('');
-      toast(`Đã thêm khách hàng ${c.name}.`);
+      const res = await getSepayIntentStatus(code);
+      const status = String(res?.status || '').toUpperCase();
+      if (status === 'PAID' || status === 'COMPLETED') {
+        await handleSepayPaidRef.current?.(res);
+      } else if (status === 'FAILED') {
+        setSepayState('failed');
+        setSepayMatch(res);
+        setSepayErr(res?.errorMessage || 'BE đã nhận tiền nhưng chốt đơn thất bại.');
+      } else if (status === 'EXPIRED' || status === 'CANCELLED') {
+        setSepayState('expired');
+      }
     } catch (err) {
-      toast(err.message || 'Không thể thêm khách hàng.', 'bad');
+      setSepayErr(err.message || 'Không thể kiểm tra trạng thái thanh toán.');
+    } finally {
+      setSepayChecking(false);
     }
-  };
+  }, [sepayIntent?.paymentCode]);
+
+  // Lắng nghe real-time qua SSE từ BE + polling dự phòng khi đang chờ SePay Webhook
+  useEffect(() => {
+    const code = sepayIntent?.paymentCode;
+    if (
+      !payOpen ||
+      payMethod !== 'BANK_TRANSFER' ||
+      !code ||
+      sepayState !== 'listening' ||
+      paying
+    ) {
+      return undefined;
+    }
+
+    const closeSse = subscribeSepayStream(code, {
+      onConnected: () => setSepaySseOnline(true),
+      onPaid: (payload) => handleSepayPaidRef.current?.(payload),
+      onFailed: (payload) => {
+        setSepayState('failed');
+        setSepayMatch(payload);
+        setSepayErr(payload?.errorMessage || 'BE đã nhận tiền nhưng chốt đơn thất bại.');
+      },
+      onExpired: () => setSepayState('expired'),
+      onError: () => setSepaySseOnline(false),
+    });
+
+    const pollTimer = setInterval(() => {
+      if (!sepayCompletedRef.current) {
+        checkSepayStatusOnce();
+      }
+    }, SEPAY_CONFIG.pollIntervalMs);
+
+    return () => {
+      closeSse();
+      clearInterval(pollTimer);
+      setSepaySseOnline(false);
+    };
+  }, [payOpen, payMethod, sepayIntent?.paymentCode, sepayState, paying, checkSepayStatusOnce]);
+
+  // Đếm ngược thời hạn mã QR
+  useEffect(() => {
+    if (!payOpen || payMethod !== 'BANK_TRANSFER' || sepayState !== 'listening' || !sepayIntent?.expiresAt) {
+      return undefined;
+    }
+    const tick = setInterval(() => {
+      const now = Date.now();
+      setSepayNow(now);
+      const exp = new Date(sepayIntent.expiresAt).getTime();
+      if (!Number.isNaN(exp) && now >= exp) {
+        setSepayState('expired');
+      }
+    }, 1000);
+    return () => clearInterval(tick);
+  }, [payOpen, payMethod, sepayState, sepayIntent?.expiresAt]);
 
   // Shift gate
   if (storeConfig?.requireShiftOpen !== false && !currentShift) {
@@ -405,11 +606,11 @@ export default function PosPage() {
       {/* Left: Catalog */}
       <section className="pos-cat" aria-label="Danh mục hàng hóa">
         <div className="scan">
-          <ScanBarcode size={20} className="ic" />
+          <Search size={18} className="ic" />
           <input
             ref={scanRef}
             className="input"
-            placeholder="Quét mã vạch (Lon/Lốc/Thùng) hoặc gõ tên, SKU rồi Enter"
+            placeholder="Nhập tên sản phẩm"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={handleScanEnter}
@@ -539,80 +740,6 @@ export default function PosPage() {
             >
               <Plus size={14} /> Đơn mới
             </button>
-          )}
-        </div>
-
-        {/* Customer picker */}
-        <div className="cust">
-          {cart.customer ? (
-            <div className="cust-pick">
-              <Users size={17} />
-              <div className="row-main">
-                <b>{cart.customer.name}</b>
-                <span className="mono">{cart.customer.phone}</span>
-              </div>
-              <button
-                type="button"
-                className="icon-btn"
-                onClick={() => updateCart((c) => ({ ...c, customer: null }))}
-              >
-                <X size={15} />
-              </button>
-            </div>
-          ) : (
-            <>
-              <div className="search">
-                <Search size={15} className="ic" />
-                <input
-                  className="input"
-                  placeholder="Khách lẻ · tìm theo SĐT hoặc tên"
-                  value={custQuery}
-                  onChange={(e) => setCustQuery(e.target.value)}
-                />
-              </div>
-              {custQuery.trim() && (
-                <div className="dd" role="listbox">
-                  {filteredCustomers.length > 0 ? (
-                    filteredCustomers.map((c) => (
-                      <button
-                        key={c.id}
-                        type="button"
-                        onClick={() => {
-                          updateCart((cur) => ({ ...cur, customer: c }));
-                          setCustQuery('');
-                        }}
-                      >
-                        <span>
-                          <b>{c.name}</b>
-                          <br />
-                          <span className="mono muted">{c.phone}</span>
-                        </span>
-                        <span className="badge b-muted">{c.code}</span>
-                      </button>
-                    ))
-                  ) : (
-                    <div className="dd-empty">
-                      Không tìm thấy "{custQuery}".{' '}
-                      {hasPerm('customer.create') && (
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          style={{ marginTop: 6 }}
-                          onClick={() => {
-                            const isDigits = /^\d+$/.test(custQuery.trim());
-                            setQcName(isDigits ? '' : custQuery.trim());
-                            setQcPhone(isDigits ? custQuery.trim() : '');
-                            setQuickCustOpen(true);
-                          }}
-                        >
-                          <Plus size={13} /> Thêm nhanh khách hàng
-                        </button>
-                      )}
-                    </div>
-                  )}
-                </div>
-              )}
-            </>
           )}
         </div>
 
@@ -818,19 +945,28 @@ export default function PosPage() {
         open={payOpen}
         title="Thanh toán hóa đơn"
         size="md"
-        onClose={() => setPayOpen(false)}
+        onClose={closePaymentModal}
         footer={
           <>
-            <button type="button" className="btn" onClick={() => setPayOpen(false)}>
+            <button type="button" className="btn" disabled={paying} onClick={closePaymentModal}>
               Quay lại đơn
             </button>
             <button
               type="button"
               className="btn btn-primary"
-              disabled={paying || (payMethod === 'CASH' && changeAmount < 0)}
+              disabled={
+                paying ||
+                (payMethod === 'CASH' && changeAmount < 0) ||
+                (payMethod === 'BANK_TRANSFER' && sepayState === 'creating')
+              }
               onClick={handleCheckout}
             >
-              <Check size={16} /> {paying ? 'Đang chốt đơn…' : 'Hoàn tất đơn'}
+              <Check size={16} />{' '}
+              {paying
+                ? 'Đang chốt đơn…'
+                : payMethod === 'BANK_TRANSFER'
+                  ? 'Xác nhận thủ công'
+                  : 'Hoàn tất đơn'}
             </button>
           </>
         }
@@ -847,10 +983,7 @@ export default function PosPage() {
               type="button"
               style={{ height: 36, flex: 1 }}
               aria-pressed={payMethod === m.value}
-              onClick={() => {
-                setPayMethod(m.value);
-                setPayErr('');
-              }}
+              onClick={() => handleSelectPayMethod(m.value)}
             >
               {m.label}
             </button>
@@ -900,25 +1033,153 @@ export default function PosPage() {
             )}
           </>
         ) : payMethod === 'BANK_TRANSFER' ? (
-          <div className="qr-wrap">
-            <QrSvg text={`POS-${totalPayable}-${payIdemKey}`} />
-            <dl className="kv">
-              <dt>Cửa hàng</dt>
-              <dd>{storeConfig?.name || 'Sổ Bán Hàng'}</dd>
-              <dt>Số tiền</dt>
-              <dd>
-                <b>{formatMoney(totalPayable)}</b>
-              </dd>
-              <dt>Nội dung</dt>
-              <dd className="mono">TT POS {formatNumber(totalPayable)}</dd>
-            </dl>
+          <div className="stack" style={{ gap: 12 }}>
+            {sepayState === 'creating' ? (
+              <div className="card" style={{ padding: 24, textAlign: 'center' }}>
+                <span className="muted">Đang khởi tạo mã VietQR từ máy chủ…</span>
+              </div>
+            ) : sepayIntent ? (
+              <>
+                <div className="qr-wrap">
+                  {sepayIntent.qrUrl ? (
+                    <img
+                      src={sepayIntent.qrUrl}
+                      alt={`VietQR SePay ${sepayIntent.paymentCode}`}
+                      className="qr"
+                      style={{
+                        width: 180,
+                        height: 180,
+                        objectFit: 'contain',
+                        background: '#fff',
+                        borderRadius: 10,
+                      }}
+                    />
+                  ) : (
+                    <QrSvg text={`POS-${totalPayable}-${sepayIntent.paymentCode}`} />
+                  )}
+                  <dl className="kv">
+                    <dt>Cửa hàng</dt>
+                    <dd>{storeConfig?.name || 'HX POS'}</dd>
+                    {sepayIntent.bankCode && (
+                      <>
+                        <dt>Ngân hàng</dt>
+                        <dd>{sepayIntent.bankCode}</dd>
+                      </>
+                    )}
+                    {sepayIntent.accountNumber && (
+                      <>
+                        <dt>Số tài khoản</dt>
+                        <dd className="mono">{sepayIntent.accountNumber}</dd>
+                      </>
+                    )}
+                    {sepayIntent.accountName && (
+                      <>
+                        <dt>Chủ TK</dt>
+                        <dd>{sepayIntent.accountName}</dd>
+                      </>
+                    )}
+                    <dt>Số tiền</dt>
+                    <dd>
+                      <b>{formatMoney(sepayIntent.amount ?? totalPayable)}</b>
+                    </dd>
+                    <dt>Nội dung CK</dt>
+                    <dd className="mono">
+                      <b>{sepayIntent.paymentCode}</b>
+                    </dd>
+                    {sepayIntent.expiresAt && sepayState === 'listening' && (
+                      <>
+                        <dt>Hiệu lực còn</dt>
+                        <dd className="mono">
+                          {(() => {
+                            const rem = Math.max(
+                              0,
+                              Math.floor((new Date(sepayIntent.expiresAt).getTime() - sepayNow) / 1000)
+                            );
+                            const mm = String(Math.floor(rem / 60)).padStart(2, '0');
+                            const ss = String(rem % 60).padStart(2, '0');
+                            return `${mm}:${ss}`;
+                          })()}
+                        </dd>
+                      </>
+                    )}
+                  </dl>
+                </div>
+
+                {sepayState === 'paid' && sepayMatch ? (
+                  <div className="calc-line ok" style={{ alignItems: 'center' }}>
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                      <CheckCircle2 size={16} /> BE đã nhận thanh toán SePay &amp; chốt đơn
+                    </span>
+                    <span className="mono" style={{ fontSize: 12 }}>
+                      {sepayMatch.referenceCode || sepayMatch.reference || ''}
+                    </span>
+                  </div>
+                ) : sepayState === 'failed' ? (
+                  <div className="banner bad" style={{ marginBottom: 0 }}>
+                    <AlertTriangle size={16} />
+                    <div>
+                      <b>Đã nhận tiền qua SePay nhưng tự động chốt đơn thất bại</b>
+                      {sepayMatch?.referenceCode ? ` (Mã GD: ${sepayMatch.referenceCode})` : ''}.{' '}
+                      {sepayErr || 'Vui lòng kiểm tra tồn kho / giá bán và xử lý thủ công.'}
+                    </div>
+                  </div>
+                ) : sepayState === 'expired' ? (
+                  <div
+                    className="banner warn"
+                    style={{ marginBottom: 0, alignItems: 'center', justifyContent: 'space-between' }}
+                  >
+                    <span>Mã VietQR đã hết hiệu lực. Tạo mã mới để tiếp tục nhận chuyển khoản.</span>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-primary"
+                      onClick={() => initSepayIntent(true)}
+                    >
+                      <RefreshCw size={14} /> Tạo mã QR mới
+                    </button>
+                  </div>
+                ) : (
+                  <div
+                    className="banner"
+                    style={{ marginBottom: 0, alignItems: 'center', justifyContent: 'space-between' }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <RefreshCw size={15} />
+                      <span>
+                        {sepaySseOnline
+                          ? 'Đang lắng nghe real-time từ SePay Webhook (tự động chốt đơn khi tiền về)…'
+                          : 'Đang chờ xác nhận thanh toán từ máy chủ…'}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={sepayChecking || paying}
+                      onClick={checkSepayStatusOnce}
+                    >
+                      {sepayChecking ? 'Đang kiểm tra…' : 'Kiểm tra ngay'}
+                    </button>
+                  </div>
+                )}
+              </>
+            ) : (
+              <div
+                className="banner warn"
+                style={{ marginBottom: 0, alignItems: 'center', justifyContent: 'space-between' }}
+              >
+                <div>
+                  <b>Không tạo được mã QR SePay:</b> {sepayErr || 'Máy chủ chưa hỗ trợ API SePay.'}
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => initSepayIntent(true)}
+                >
+                  <RefreshCw size={14} /> Thử lại
+                </button>
+              </div>
+            )}
           </div>
-        ) : (
-          <div className="banner" style={{ marginBottom: 0 }}>
-            Xác nhận đã thu đủ <b>{formatMoney(totalPayable)}</b> qua{' '}
-            {PAYMENT_METHODS.find((x) => x.value === payMethod)?.label}.
-          </div>
-        )}
+        ) : null}
 
         {payErr && (
           <div className="err">
@@ -934,24 +1195,15 @@ export default function PosPage() {
         size="sm"
         onClose={() => setReceiptOrder(null)}
         footer={
-          <>
-            <button
-              type="button"
-              className="btn"
-              onClick={() => toast(`Đã gửi lệnh in (${storeConfig?.paperSize || 'K80'}).`)}
-            >
-              <Printer size={16} /> In ({storeConfig?.paperSize || 'K80'})
-            </button>
-            <button type="button" className="btn btn-primary" onClick={() => setReceiptOrder(null)}>
-              Đơn tiếp theo
-            </button>
-          </>
+          <button type="button" className="btn btn-primary" onClick={() => setReceiptOrder(null)}>
+            Đơn tiếp theo
+          </button>
         }
       >
         {receiptOrder && (
           <div className="receipt">
             <div className="rc">
-              <b>{(storeConfig?.name || 'SỔ BÁN HÀNG').toUpperCase()}</b>
+              <b>{(storeConfig?.name || 'HX POS').toUpperCase()}</b>
               <br />
               {storeConfig?.addressDetail}
               <br />
@@ -961,12 +1213,10 @@ export default function PosPage() {
             <div className="rc">
               <b>HÓA ĐƠN BÁN HÀNG</b>
               <br />
-              {receiptOrder.code} · {formatDateTime(receiptOrder.createdAt)}
+              {receiptOrder.code} · {formatDateTime(receiptOrder.soldAt || receiptOrder.createdAt)}
             </div>
             <div>
-              Thu ngân: {receiptOrder.cashierName}
-              <br />
-              Khách: {receiptOrder.customerName || 'Khách lẻ'}
+              Thu ngân: {receiptOrder.cashierName || receiptOrder.createdBy || '—'}
             </div>
             <hr />
             {(receiptOrder.items || []).map((i) => (
@@ -1013,37 +1263,6 @@ export default function PosPage() {
             <div className="rc">Cảm ơn quý khách! Hẹn gặp lại.</div>
           </div>
         )}
-      </Modal>
-
-      {/* Quick add customer */}
-      <Modal
-        open={quickCustOpen}
-        title="Thêm nhanh khách hàng"
-        size="sm"
-        onClose={() => setQuickCustOpen(false)}
-        footer={
-          <>
-            <button type="button" className="btn" onClick={() => setQuickCustOpen(false)}>
-              Hủy
-            </button>
-            <button type="button" className="btn btn-primary" onClick={handleQuickAddCustomer}>
-              Lưu & gắn vào đơn
-            </button>
-          </>
-        }
-      >
-        <div className="field">
-          <label>
-            Tên khách hàng <span className="req">*</span>
-          </label>
-          <input className="input" value={qcName} onChange={(e) => setQcName(e.target.value)} />
-        </div>
-        <div className="field">
-          <label>
-            Số điện thoại <span className="req">*</span>
-          </label>
-          <input className="input mono" value={qcPhone} onChange={(e) => setQcPhone(e.target.value)} />
-        </div>
       </Modal>
     </div>
   );

@@ -27,10 +27,10 @@ export default function Layout() {
       <aside className="side" aria-label="Điều hướng chính">
         <div className="brand">
           <div className="brand-mark" aria-hidden="true">
-            {(storeConfig?.name || 'SB').slice(0, 2).toUpperCase()}
+            {(storeConfig?.name || 'HX').slice(0, 2).toUpperCase()}
           </div>
           <div style={{ minWidth: 0 }}>
-            <div className="brand-name">{storeConfig?.name || 'Sổ Bán Hàng'}</div>
+            <div className="brand-name">{storeConfig?.name || 'HX POS'}</div>
             <div className="brand-sub">{activeBranch?.name || 'Chi nhánh chính'}</div>
           </div>
         </div>
@@ -88,7 +88,7 @@ export default function Layout() {
         <header className="topbar">
           <div className="tb-title">
             <h1>{currentNav.label}</h1>
-            <p>{currentNav.desc}</p>
+            {currentNav.desc && <p>{currentNav.desc}</p>}
           </div>
           <div className="tb-right">
             {hasPerm('branch.view') && branches.length > 0 && (

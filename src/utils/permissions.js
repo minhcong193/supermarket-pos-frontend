@@ -1,5 +1,5 @@
 import {
-  Home, ShoppingCart, Receipt, Package, Warehouse, Users, BarChart3, Settings
+  Home, ShoppingCart, Receipt, Package, Warehouse, Truck, BarChart3, Settings
 } from 'lucide-react';
 
 /**
@@ -18,7 +18,7 @@ export const NAV_ITEMS = [
   {
     to: '/pos',
     label: 'Bán hàng',
-    desc: 'Bán tại quầy · quét mã vạch hoặc chọn hàng',
+    desc: '',
     icon: ShoppingCart,
     anyPerms: ['order.create', 'shift.create'],
   },
@@ -45,10 +45,10 @@ export const NAV_ITEMS = [
   },
   {
     to: '/partners',
-    label: 'Đối tác',
-    desc: 'Khách hàng & nhà cung cấp',
-    icon: Users,
-    anyPerms: ['customer.view', 'supplier.view'],
+    label: 'Nhà cung cấp',
+    desc: 'Danh bạ nhà cung cấp',
+    icon: Truck,
+    anyPerms: ['supplier.view'],
   },
   {
     to: '/reports',
@@ -62,7 +62,7 @@ export const NAV_ITEMS = [
     label: 'Cửa hàng & HT',
     desc: 'Cấu hình cửa hàng, chi nhánh, nhân viên & vai trò',
     icon: Settings,
-    anyPerms: ['store.view', 'branch.view', 'staff.view', 'role.view'],
+    anyPerms: ['store.view', 'staff.view', 'role.view'],
   },
 ];
 

@@ -338,7 +338,8 @@ export default function DashboardPage() {
                     <div className="row-main">
                       <b className="mono">{o.code}</b>
                       <span>
-                        {formatTime(o.createdAt)} · {o.customerName || 'Khách lẻ'} {pm ? `· ${pm}` : ''}
+                        {formatTime(o.soldAt || o.createdAt)}
+                        {pm ? ` · ${pm}` : ''}
                       </span>
                     </div>
                     {o.status !== 'COMPLETED' && <span className={`badge ${st.badge}`}>{st.label}</span>}

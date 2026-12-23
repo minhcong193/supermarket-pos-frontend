@@ -6,7 +6,7 @@ import { useToast } from '../components/ToastContext';
 import { Drawer, Modal, EmptyState, Pager } from '../components/UI';
 import { ORDER_STATUS_META, PAYMENT_METHOD_LABEL } from '../utils/constants';
 import { formatDateTime, formatMoney, formatNumber, generateUUID, normalizeVi } from '../utils/format';
-import { Search, Plus, Receipt, Printer, RotateCcw, Ban, AlertTriangle } from 'lucide-react';
+import { Search, Plus, Receipt, RotateCcw, Ban, AlertTriangle } from 'lucide-react';
 
 export default function OrdersPage() {
   const { branchId, hasPerm, refreshShift } = useApp();
@@ -47,10 +47,7 @@ export default function OrdersPage() {
     return orders.filter(
       (o) =>
         (!status || o.status === status) &&
-        (!kw ||
-          normalizeVi(o.code).includes(kw) ||
-          normalizeVi(o.customerName).includes(kw) ||
-          (o.customerPhone || '').includes(q.trim()))
+        (!kw || normalizeVi(o.code).includes(kw))
     );
   }, [orders, q, status]);
 
@@ -155,7 +152,7 @@ export default function OrdersPage() {
           <Search size={16} className="ic" />
           <input
             className="input"
-            placeholder="Tìm mã hóa đơn (HD...), tên hoặc SĐT khách"
+            placeholder="Tìm mã hóa đơn (HD...)"
             value={q}
             onChange={(e) => {
               setQ(e.target.value);
@@ -195,9 +192,8 @@ export default function OrdersPage() {
                 <tr>
                   <th>Mã hóa đơn</th>
                   <th>Thời gian</th>
-                  <th>Khách hàng</th>
                   <th className="r">Số dòng</th>
-                  <th className="r">Khách trả</th>
+                  <th className="r">Tổng thanh toán</th>
                   <th>Thanh toán</th>
                   <th>Trạng thái</th>
                   <th className="acts" />
@@ -212,11 +208,7 @@ export default function OrdersPage() {
                   return (
                     <tr key={o.id} className="click" onClick={() => setSelected(o)}>
                       <td className="mono">{o.code}</td>
-                      <td className="num">{formatDateTime(o.createdAt)}</td>
-                      <td>
-                        <div className="cell-title">{o.customerName || 'Khách lẻ'}</div>
-                        {o.customerPhone && <div className="cell-sub mono">{o.customerPhone}</div>}
-                      </td>
+                      <td className="num">{formatDateTime(o.soldAt || o.createdAt)}</td>
                       <td className="r">{o.items?.length || 0}</td>
                       <td className="r">
                         <b>{formatMoney(o.totalPayable)}</b>
@@ -256,7 +248,7 @@ export default function OrdersPage() {
         <EmptyState
           icon={<Receipt size={26} />}
           title="Không có hóa đơn phù hợp"
-          description="Thử tìm theo mã HDxxxxxx, SĐT khách hàng hoặc bỏ lọc trạng thái."
+          description="Thử tìm theo mã HDxxxxxx hoặc bỏ lọc trạng thái."
           action={
             <button
               type="button"
@@ -280,13 +272,6 @@ export default function OrdersPage() {
         footer={
           selected && (
             <>
-              <button
-                type="button"
-                className="btn"
-                onClick={() => toast(`Đã gửi lệnh in lại hóa đơn ${selected.code} (theo snapshot cấu hình lúc bán).`)}
-              >
-                <Printer size={16} /> In lại
-              </button>
               {canCancel && (
                 <button
                   type="button"
@@ -321,16 +306,12 @@ export default function OrdersPage() {
                 {(ORDER_STATUS_META[selected.status] || {}).label || selected.status}
               </span>
               <span className="muted">
-                {formatDateTime(selected.createdAt)} · Thu ngân {selected.cashierName}
+                {formatDateTime(selected.soldAt || selected.createdAt)} · Thu ngân{' '}
+                {selected.cashierName || selected.createdBy || '—'}
               </span>
             </div>
 
             <dl className="kv">
-              <dt>Khách hàng</dt>
-              <dd>
-                {selected.customerName || 'Khách lẻ'}
-                {selected.customerPhone ? ` · ${selected.customerPhone}` : ''}
-              </dd>
               <dt>Thanh toán</dt>
               <dd>
                 {(selected.payments || [])

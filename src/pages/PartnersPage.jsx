@@ -1,23 +1,14 @@
 import React, { useEffect, useState, useCallback } from 'react';
-import { customersApi, suppliersApi } from '../api/services';
+import { suppliersApi } from '../api/services';
 import { useApp } from '../context/AppContext';
 import { useToast } from '../components/ToastContext';
 import { ConfirmDialog, EmptyState, Modal } from '../components/UI';
-import { Search, Plus, Edit2, Trash2, Users, Truck } from 'lucide-react';
+import { Search, Plus, Edit2, Trash2, Truck } from 'lucide-react';
 
 export default function PartnersPage() {
   const { hasPerm } = useApp();
   const { toast } = useToast();
-  const canCustView = hasPerm('customer.view');
-  const canSupView = hasPerm('supplier.view');
-  const [tab, setTab] = useState(canCustView ? 'customers' : 'suppliers');
-
-  useEffect(() => {
-    if (tab === 'customers' && !canCustView && canSupView) setTab('suppliers');
-    if (tab === 'suppliers' && !canSupView && canCustView) setTab('customers');
-  }, [tab, canCustView, canSupView]);
   const [q, setQ] = useState('');
-  const [customers, setCustomers] = useState([]);
   const [suppliers, setSuppliers] = useState([]);
 
   const [modalOpen, setModalOpen] = useState(false);
@@ -26,11 +17,11 @@ export default function PartnersPage() {
   const [delTarget, setDelTarget] = useState(null);
 
   const load = useCallback(async () => {
-    const [c, s] = await Promise.all([
-      hasPerm('customer.view') ? customersApi.list(q || undefined).catch(() => []) : [],
-      hasPerm('supplier.view') ? suppliersApi.list(q || undefined).catch(() => []) : [],
-    ]);
-    setCustomers(Array.isArray(c) ? c : []);
+    if (!hasPerm('supplier.view')) {
+      setSuppliers([]);
+      return;
+    }
+    const s = await suppliersApi.list(q || undefined).catch(() => []);
     setSuppliers(Array.isArray(s) ? s : []);
   }, [q, hasPerm]);
 
@@ -56,40 +47,29 @@ export default function PartnersPage() {
 
   const handleSave = async () => {
     if (!form.name.trim()) {
-      toast('Vui lòng nhập tên đối tác.', 'bad');
+      toast('Vui lòng nhập tên nhà cung cấp.', 'bad');
       return;
     }
     try {
-      if (tab === 'customers') {
-        if (editing) {
-          await customersApi.update(editing.id, { ...form, version: editing.version });
-          toast(`Đã cập nhật khách hàng ${form.name}.`);
-        } else {
-          await customersApi.create(form);
-          toast(`Đã thêm khách hàng ${form.name}.`);
-        }
+      if (editing) {
+        await suppliersApi.update(editing.id, { ...form, version: editing.version });
+        toast(`Đã cập nhật nhà cung cấp ${form.name}.`);
       } else {
-        if (editing) {
-          await suppliersApi.update(editing.id, { ...form, version: editing.version });
-          toast(`Đã cập nhật nhà cung cấp ${form.name}.`);
-        } else {
-          await suppliersApi.create(form);
-          toast(`Đã thêm nhà cung cấp ${form.name}.`);
-        }
+        await suppliersApi.create(form);
+        toast(`Đã thêm nhà cung cấp ${form.name}.`);
       }
       setModalOpen(false);
       await load();
     } catch (e) {
-      toast(e.message || 'Không thể lưu đối tác.', 'bad');
+      toast(e.message || 'Không thể lưu nhà cung cấp.', 'bad');
     }
   };
 
   const handleDelete = async () => {
     if (!delTarget) return;
     try {
-      if (tab === 'customers') await customersApi.remove(delTarget.id);
-      else await suppliersApi.remove(delTarget.id);
-      toast(`Đã xóa ${delTarget.name}.`);
+      await suppliersApi.remove(delTarget.id);
+      toast(`Đã ngừng hoạt động ${delTarget.name}.`);
       setDelTarget(null);
       await load();
     } catch (e) {
@@ -97,44 +77,18 @@ export default function PartnersPage() {
     }
   };
 
-  const list = tab === 'customers' ? customers : suppliers;
-  const canCreate = tab === 'customers' ? hasPerm('customer.create') : hasPerm('supplier.create');
-  const canUpdate = tab === 'customers' ? hasPerm('customer.update') : hasPerm('supplier.update');
-  const canDelete = tab === 'customers' ? hasPerm('customer.delete') : hasPerm('supplier.delete');
+  const canCreate = hasPerm('supplier.create');
+  const canUpdate = hasPerm('supplier.update');
+  const canDelete = hasPerm('supplier.delete');
 
   return (
     <div>
-      <div className="tabs" role="tablist">
-        {canCustView && (
-          <button
-            type="button"
-            className="tab"
-            role="tab"
-            aria-selected={tab === 'customers'}
-            onClick={() => setTab('customers')}
-          >
-            Khách hàng ({customers.length})
-          </button>
-        )}
-        {canSupView && (
-          <button
-            type="button"
-            className="tab"
-            role="tab"
-            aria-selected={tab === 'suppliers'}
-            onClick={() => setTab('suppliers')}
-          >
-            Nhà cung cấp ({suppliers.length})
-          </button>
-        )}
-      </div>
-
       <div className="toolbar">
         <div className="search">
           <Search size={16} className="ic" />
           <input
             className="input"
-            placeholder="Tìm theo tên (không dấu), SĐT hoặc mã"
+            placeholder="Tìm theo tên (không dấu), SĐT hoặc mã NCC"
             value={q}
             onChange={(e) => setQ(e.target.value)}
           />
@@ -142,12 +96,12 @@ export default function PartnersPage() {
         <span className="spacer" />
         {canCreate && (
           <button type="button" className="btn btn-primary" onClick={() => openModal(null)}>
-            <Plus size={16} /> Thêm {tab === 'customers' ? 'khách hàng' : 'nhà cung cấp'}
+            <Plus size={16} /> Thêm nhà cung cấp
           </button>
         )}
       </div>
 
-      {list.length > 0 ? (
+      {suppliers.length > 0 ? (
         <div className="table-wrap">
           <table className="t">
             <thead>
@@ -155,13 +109,13 @@ export default function PartnersPage() {
                 <th>Mã</th>
                 <th>Tên</th>
                 <th>Điện thoại</th>
-                {tab === 'suppliers' && <th>Mã số thuế</th>}
+                <th>Mã số thuế</th>
                 <th>Địa chỉ</th>
                 {(canUpdate || canDelete) && <th className="acts" />}
               </tr>
             </thead>
             <tbody>
-              {list.map((item) => (
+              {suppliers.map((item) => (
                 <tr key={item.id}>
                   <td className="mono">{item.code}</td>
                   <td>
@@ -169,7 +123,7 @@ export default function PartnersPage() {
                     {item.note && <div className="cell-sub">{item.note}</div>}
                   </td>
                   <td className="mono">{item.phone || '—'}</td>
-                  {tab === 'suppliers' && <td className="mono">{item.taxCode || '—'}</td>}
+                  <td className="mono">{item.taxCode || '—'}</td>
                   <td>{item.address || '—'}</td>
                   {(canUpdate || canDelete) && (
                     <td className="acts">
@@ -200,14 +154,14 @@ export default function PartnersPage() {
         </div>
       ) : (
         <EmptyState
-          icon={tab === 'customers' ? <Users size={26} /> : <Truck size={26} />}
-          title={`Chưa có ${tab === 'customers' ? 'khách hàng' : 'nhà cung cấp'} phù hợp`}
+          icon={<Truck size={26} />}
+          title="Chưa có nhà cung cấp phù hợp"
         />
       )}
 
       <Modal
         open={modalOpen}
-        title={`${editing ? 'Sửa' : 'Thêm'} ${tab === 'customers' ? 'khách hàng' : 'nhà cung cấp'}`}
+        title={`${editing ? 'Sửa' : 'Thêm'} nhà cung cấp`}
         size="sm"
         onClose={() => setModalOpen(false)}
         footer={
@@ -239,17 +193,15 @@ export default function PartnersPage() {
             onChange={(e) => setForm((f) => ({ ...f, phone: e.target.value }))}
           />
         </div>
-        {tab === 'suppliers' && (
-          <div className="field">
-            <label>Mã số thuế</label>
-            <input
-              className="input mono"
-              placeholder="10 số, 10-3 số hoặc 12 số"
-              value={form.taxCode}
-              onChange={(e) => setForm((f) => ({ ...f, taxCode: e.target.value }))}
-            />
-          </div>
-        )}
+        <div className="field">
+          <label>Mã số thuế</label>
+          <input
+            className="input mono"
+            placeholder="10 số, 10-3 số hoặc 12 số"
+            value={form.taxCode}
+            onChange={(e) => setForm((f) => ({ ...f, taxCode: e.target.value }))}
+          />
+        </div>
         <div className="field">
           <label>Địa chỉ</label>
           <input
@@ -258,26 +210,12 @@ export default function PartnersPage() {
             onChange={(e) => setForm((f) => ({ ...f, address: e.target.value }))}
           />
         </div>
-        {tab === 'customers' && (
-          <div className="field">
-            <label>Ghi chú</label>
-            <input
-              className="input"
-              value={form.note}
-              onChange={(e) => setForm((f) => ({ ...f, note: e.target.value }))}
-            />
-          </div>
-        )}
       </Modal>
 
       <ConfirmDialog
         open={!!delTarget}
         title={`Xóa "${delTarget?.name || ''}"?`}
-        message={
-          tab === 'customers'
-            ? 'Khách hàng sẽ được ẩn danh hóa (giữ nguyên liên kết hóa đơn cũ).'
-            : 'Nhà cung cấp sẽ chuyển sang trạng thái ngừng hoạt động.'
-        }
+        message="Nhà cung cấp sẽ chuyển sang trạng thái ngừng hoạt động."
         okLabel="Xác nhận"
         danger
         onCancel={() => setDelTarget(null)}
